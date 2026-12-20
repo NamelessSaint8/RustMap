@@ -7,3 +7,5 @@
 RustMap.code-workspace
 /art
 /docs/OLD_CHANGELOG.md
+# Local coverage reports
+/coverage/

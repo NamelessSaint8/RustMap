@@ -1,0 +1,85 @@
+name: CodeScene coverage
+
+on:
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-coverage:
+    name: Rust headless regression line coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install the pinned Rust coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libpcap-dev
+          rustup toolchain install 1.99.1 --profile minimal --component llvm-tools-preview
+          rustup default 1.99.1
+          cargo install cargo-llvm-cov --version 0.9.4 --locked
+      - name: Measure the existing Linux test scope
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --locked --workspace --exclude rustmap-gui --exclude rustmap-python --lcov --output-path coverage/lcov.info
+          grep -q '^SF:' coverage/lcov.info
+          awk -F: '
+            /^LF:/ { total += $2 }
+            /^LH:/ { covered += $2 }
+            END {
+              if (!total) exit 1;
+              printf "Measured Rust line coverage: %.2f%% (%d/%d)\n", 100 * covered / total, covered, total;
+              # Identical source runs differed by one covered line.
+              if ((covered + 1) * 29821 < 19958 * total) exit 1;
+            }' coverage/lcov.info
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-line-coverage
+          path: coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 7
+
+  codescene:
+    name: CodeScene coverage submission
+    if: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
+    needs: rust-coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rust-line-coverage
+          path: coverage
+      - name: Validate reports and credential
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: |
+          test -s coverage/lcov.info
+          grep -q '^SF:' coverage/lcov.info
+          test -n "$CS_ACCESS_TOKEN" || { echo '::error::Configure CS_ACCESS_TOKEN'; exit 1; }
+      - name: Install checksum-verified CodeScene coverage CLI
+        run: |
+          archive="$RUNNER_TEMP/cs-coverage.zip"
+          bin="$RUNNER_TEMP/cs-coverage-bin"
+          mkdir -p "$bin"
+          curl --fail --silent --show-error --location --retry 3 --proto '=https' https://downloads.codescene.io/enterprise/cli/cs-coverage-linux-amd64-latest.zip -o "$archive"
+          echo "9537b418a06fceccdde7cde1960f06762fc8237ed62207de8a99fbef7d127c94  $archive" | sha256sum --check
+          unzip -p "$archive" cs-coverage > "$bin/cs-coverage"
+          echo "3b487729e7ee3b9fe279114d3d8a89444f6498c6ef197b626a4434ae47b7dcce  $bin/cs-coverage" | sha256sum --check
+          chmod +x "$bin/cs-coverage"
+      - name: Submit coverage for native gates
+        env:
+          CS_ACCESS_TOKEN: ${{ secrets.CS_ACCESS_TOKEN }}
+        run: "$RUNNER_TEMP/cs-coverage-bin/cs-coverage check --project-id 89515 --coverage-files 'coverage/lcov.info'"

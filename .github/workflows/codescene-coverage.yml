@@ -30,6 +30,14 @@ jobs:
           mkdir -p coverage
           cargo llvm-cov --locked --workspace --exclude rustmap-gui --exclude rustmap-python --lcov --output-path coverage/lcov.info
           grep -q '^SF:' coverage/lcov.info
+          awk -F: '
+            /^LF:/ { total += $2 }
+            /^LH:/ { covered += $2 }
+            END {
+              if (!total) exit 1;
+              printf "Measured Rust line coverage: %.2f%% (%d/%d)\n", 100 * covered / total, covered, total;
+              if (covered * 29821 < 19958 * total) exit 1;
+            }' coverage/lcov.info
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: rust-line-coverage
